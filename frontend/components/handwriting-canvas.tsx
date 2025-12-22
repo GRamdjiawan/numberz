@@ -5,10 +5,19 @@ import { useRef, useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 
 interface PredictionResponse {
-  prediction: number
+  prediction: string
   confidence: number
-  probabilities: number
+  probabilities: number[]
+  warning?: string
 }
+
+interface FeedbackResponse {
+  success: boolean
+  message: string
+  model_confidence_on_correct?: number
+}
+
+type FeedbackState = "none" | "asking" | "selecting" | "submitted"
 
 function canvasToBase64(canvas: HTMLCanvasElement, mime = "image/png", quality?: number) {
   const w = canvas.width, h = canvas.height;
@@ -43,6 +52,11 @@ export function HandwritingCanvas() {
   const [isLoading, setIsLoading] = useState(false)
   const [prediction, setPrediction] = useState<PredictionResponse | null>(null)
   const [barHeights, setBarHeights] = useState<number[]>(Array(10).fill(0))
+  
+  // Feedback state
+  const [feedbackState, setFeedbackState] = useState<FeedbackState>("none")
+  const [feedbackMessage, setFeedbackMessage] = useState<string>("")
+  const [lastImageData, setLastImageData] = useState<string>("")
 
   const CONFIDENCE_THRESHOLD = 0.5
 
@@ -114,9 +128,12 @@ export function HandwritingCanvas() {
 
     setIsLoading(true)
     setPrediction(null)
+    setFeedbackState("none")
+    setFeedbackMessage("")
 
     try {
       const dataUrl = canvas.toDataURL("image/png")
+      setLastImageData(dataUrl) // Bewaar voor feedback
       console.log("dataURL = ",dataUrl);
       
 
@@ -140,10 +157,74 @@ export function HandwritingCanvas() {
       await new Promise((resolve) => setTimeout(resolve, 800))
 
       setPrediction(data)
+      // Toon feedback knoppen na succesvolle predict
+      if (data.prediction !== "?") {
+        setFeedbackState("asking")
+      }
     } catch (error) {
       console.error("Error:", error)
     } finally {
       setIsLoading(false)
+    }
+  }
+
+  // Feedback handlers
+  const handleFeedbackCorrect = async () => {
+    if (!prediction || !lastImageData) return
+
+    try {
+      const response = await fetch("http://127.0.0.1:8000/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_base64: lastImageData,
+          predicted: parseInt(prediction.prediction),
+          correct: true,
+          probabilities: prediction.probabilities
+        })
+      })
+
+      const data: FeedbackResponse = await response.json()
+      setFeedbackMessage("✅ Bedankt! Deze input wordt gebruikt om het model te versterken.")
+      setFeedbackState("submitted")
+    } catch (error) {
+      console.error("Feedback error:", error)
+      setFeedbackMessage("❌ Kon feedback niet versturen")
+      setFeedbackState("submitted")
+    }
+  }
+
+  const handleFeedbackIncorrect = () => {
+    setFeedbackState("selecting")
+  }
+
+  const handleCorrectLabelSelect = async (correctLabel: number) => {
+    if (!prediction || !lastImageData) return
+
+    try {
+      const response = await fetch("http://127.0.0.1:8000/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_base64: lastImageData,
+          predicted: parseInt(prediction.prediction),
+          correct: false,
+          correct_label: correctLabel,
+          probabilities: prediction.probabilities
+        })
+      })
+
+      const data: FeedbackResponse = await response.json()
+      const modelConfidence = prediction.probabilities[correctLabel]
+      setFeedbackMessage(
+        `📊 Model gaf ${(modelConfidence * 100).toFixed(1)}% kans aan het juiste cijfer (${correctLabel}). ` +
+        `Dit is waardevolle feedback voor training!`
+      )
+      setFeedbackState("submitted")
+    } catch (error) {
+      console.error("Feedback error:", error)
+      setFeedbackMessage("❌ Kon feedback niet versturen")
+      setFeedbackState("submitted")
     }
   }
 
@@ -183,10 +264,20 @@ export function HandwritingCanvas() {
   const getActiveNode = () => {
     if (!prediction) return null
     if (prediction.confidence < CONFIDENCE_THRESHOLD) return "?"
-    return prediction.prediction
+    return parseInt(prediction.prediction)
   }
 
   const activeNode = getActiveNode()
+
+  // Reset alles voor een nieuw tekening
+  const handleClearAll = () => {
+    resetCanvas(canvasRef)
+    setIsEmpty(true)
+    setPrediction(null)
+    setFeedbackState("none")
+    setFeedbackMessage("")
+    setLastImageData("")
+  }
 
   return (
     <div className="flex flex-col items-center gap-8 w-full max-w-md mx-auto">
@@ -241,7 +332,7 @@ export function HandwritingCanvas() {
 
       {/* Nieuwe knop: save als 28x28 PNG */}
       <Button
-        onClick={() => resetCanvas(canvasRef)}
+        onClick={handleClearAll}
         variant="outline"
         className="w-full font-mono h-12"
       >
@@ -270,12 +361,69 @@ export function HandwritingCanvas() {
       )}
 
       {!isLoading && prediction !== null && (
-        <div className="flex flex-col items-center gap-1 py-4">
+        <div className="flex flex-col items-center gap-4 py-4 w-full">
           <div className="font-mono text-sm text-zinc-400">
             {prediction.confidence >= CONFIDENCE_THRESHOLD
               ? `${Math.round(prediction.confidence * 100)}% confident`
               : "Low confidence"}
           </div>
+
+          {/* Feedback UI */}
+          {feedbackState === "asking" && (
+            <div className="flex flex-col items-center gap-3 w-full">
+              <p className="font-mono text-sm text-zinc-300">❓ Klopt dit?</p>
+              <div className="flex gap-3 w-full">
+                <Button
+                  onClick={handleFeedbackCorrect}
+                  className="flex-1 bg-green-600 hover:bg-green-700 font-mono"
+                >
+                  ✅ Correct
+                </Button>
+                <Button
+                  onClick={handleFeedbackIncorrect}
+                  className="flex-1 bg-red-600 hover:bg-red-700 font-mono"
+                >
+                  ❌ Incorrect
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {feedbackState === "selecting" && (
+            <div className="flex flex-col items-center gap-3 w-full">
+              <p className="font-mono text-sm text-zinc-300">Wat moest het zijn?</p>
+              <div className="grid grid-cols-5 gap-2 w-full">
+                {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => (
+                  <Button
+                    key={digit}
+                    onClick={() => handleCorrectLabelSelect(digit)}
+                    variant="outline"
+                    className={`font-mono text-lg h-12 ${
+                      digit === parseInt(prediction.prediction)
+                        ? "opacity-30 cursor-not-allowed"
+                        : "hover:bg-white hover:text-black"
+                    }`}
+                    disabled={digit === parseInt(prediction.prediction)}
+                  >
+                    {digit}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                onClick={() => setFeedbackState("asking")}
+                variant="ghost"
+                className="font-mono text-sm text-zinc-500"
+              >
+                ← Terug
+              </Button>
+            </div>
+          )}
+
+          {feedbackState === "submitted" && feedbackMessage && (
+            <div className="text-center p-4 rounded-lg bg-zinc-800 w-full">
+              <p className="font-mono text-sm text-zinc-200">{feedbackMessage}</p>
+            </div>
+          )}
         </div>
       )}
     </div>

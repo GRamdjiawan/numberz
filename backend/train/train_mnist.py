@@ -14,6 +14,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 MODEL_DIR = BASE_DIR / "model"
 OWN_DATA_DIR = DATA_DIR / "mydata"
+FEEDBACK_DIR = DATA_DIR / "feedback"
 
 MODEL_DIR.mkdir(exist_ok=True)
 MODEL_PATH = MODEL_DIR / "mnist_cnn.pt"
@@ -99,6 +100,42 @@ else:
     train_dataset = mnist_train
 
 # =====================
+# Feedback Datasets (hoogwaardige gebruikersdata)
+# =====================
+feedback_datasets = []
+
+if (FEEDBACK_DIR / "correct").exists():
+    correct_folders = [d for d in (FEEDBACK_DIR / "correct").iterdir() if d.is_dir()]
+    has_images = any(list(d.glob("*.png")) for d in correct_folders)
+    if has_images:
+        correct_dataset = ImageFolder(
+            root=FEEDBACK_DIR / "correct",
+            transform=train_transform
+        )
+        feedback_datasets.append(correct_dataset)
+        print(f"✅ Correct feedback geladen: {len(correct_dataset)} afbeeldingen")
+
+if (FEEDBACK_DIR / "incorrect").exists():
+    incorrect_folders = [d for d in (FEEDBACK_DIR / "incorrect").iterdir() if d.is_dir()]
+    has_images = any(list(d.glob("*.png")) for d in incorrect_folders)
+    if has_images:
+        incorrect_dataset = ImageFolder(
+            root=FEEDBACK_DIR / "incorrect",
+            transform=train_transform
+        )
+        feedback_datasets.append(incorrect_dataset)
+        print(f"✅ Incorrect feedback geladen: {len(incorrect_dataset)} afbeeldingen (corrective learning)")
+
+# Combineer alle datasets
+# Feedback data is waardevoller, dus we voegen het toe aan de training mix
+if feedback_datasets:
+    all_datasets = [train_dataset] + feedback_datasets
+    train_dataset = ConcatDataset(all_datasets)
+    print(f"📊 Totale training dataset: {len(train_dataset)} afbeeldingen")
+else:
+    print("ℹ️ Geen feedback data gevonden")
+
+# =====================
 # Dataloaders
 # =====================
 train_loader = DataLoader(
@@ -118,7 +155,9 @@ test_loader = DataLoader(
 # =====================
 model = SimpleCNN().to(device)
 optimizer = optim.Adam(model.parameters(), lr=LR)
-criterion = nn.CrossEntropyLoss()
+# Label smoothing helpt het model beter te generaliseren
+# en maakt het minder overconfident
+criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
 
 # =====================
 # Training loop
